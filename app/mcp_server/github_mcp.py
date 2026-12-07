@@ -1,0 +1,62 @@
+﻿import base64
+import os
+import httpx
+from dotenv import load_dotenv
+from mcp.server.mcpserver import MCPServer
+
+load_dotenv()
+
+mcp = MCPServer("github-code-review-tools")
+
+GITHUB_API_BASE = "https://api.github.com"
+
+
+def _get_headers(accept: str = "application/vnd.github.v3+json") -> dict[str, str]:
+    headers = {
+        "Accept": accept,
+        "User-Agent": "autonomous-code-review-agent",
+    }
+    token = os.getenv("GITHUB_TOKEN")
+    if token and token != "your_github_personal_access_token_here":
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+@mcp.tool()
+async def get_pr_diff(owner: str, repo: str, pr_number: int) -> str:
+    """Fetch the raw unified diff for a GitHub Pull Request."""
+    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls/{pr_number}"
+    headers = _get_headers(accept="application/vnd.github.v3.diff")
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.get(url, headers=headers)
+        if response.status_code == 404:
+            return f"Error: PR #{pr_number} not found in {owner}/{repo}."
+        if response.status_code == 403:
+            return "Error: GitHub API rate limit exceeded. Add GITHUB_TOKEN to .env."
+        response.raise_for_status()
+        return response.text
+
+
+@mcp.tool()
+async def get_file_content(owner: str, repo: str, path: str, ref: str = "main") -> str:
+    """Fetch the decoded text content of a file from a GitHub repository."""
+    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{path}"
+    headers = _get_headers()
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.get(url, headers=headers, params={"ref": ref})
+        if response.status_code == 404:
+            return f"Error: File '{path}' not found at ref '{ref}' in {owner}/{repo}."
+        if response.status_code == 403:
+            return "Error: GitHub API rate limit exceeded. Add GITHUB_TOKEN to .env."
+        response.raise_for_status()
+
+        data = response.json()
+        if "content" not in data:
+            return f"Error: '{path}' is not a readable text file."
+        return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
