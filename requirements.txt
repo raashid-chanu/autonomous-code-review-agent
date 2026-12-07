@@ -1,0 +1,10 @@
+﻿fastapi
+uvicorn[standard]
+pydantic-settings
+python-dotenv
+google-genai
+langgraph
+mcp[cli]
+langchain-mcp-adapters
+httpx
+pytest
