@@ -4,9 +4,43 @@ import logging
 import os
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 from app.agent.graph import review_graph
+from app.agent.schemas import CodeReviewReport
+from app.mcp_server.github_mcp import post_pr_comment
 
 logger = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/v1/webhooks", tags=["Webhooks"])
+
+
+def format_review_comment(report: CodeReviewReport) -> str:
+    """Format a validated CodeReviewReport into GitHub-flavored Markdown."""
+    lines = [
+        "## Autonomous Code Review",
+        "",
+        f"**Risk Level:** `{report.risk_level.upper()}`",
+        "",
+        "### Summary",
+        report.summary,
+        "",
+        "### Findings",
+    ]
+
+    if not report.findings:
+        lines.extend(["", "No actionable issues found."])
+        return "\n".join(lines)
+
+    for index, finding in enumerate(report.findings, start=1):
+        lines.extend(
+            [
+                "",
+                f"#### {index}. [{finding.severity.upper()}] {finding.title}",
+                f"- **Category:** `{finding.category}`",
+                f"- **File:** `{finding.file_path}`",
+                f"- **Explanation:** {finding.explanation}",
+                f"- **Suggested Fix:** {finding.suggested_fix}",
+            ]
+        )
+
+    return "\n".join(lines)
 
 
 def verify_github_signature(payload_body: bytes, signature_header: str | None, secret: str) -> bool:
@@ -33,14 +67,21 @@ async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
             "error": None,
         }
     )
-    if result.get("error"):
-        logger.error(f"[Webhook] Review failed for {owner}/{repo}#{pr_number}: {result['error']}")
-    else:
-        report = result["review_report"]
-        logger.info(
-            f"[Webhook] Completed {owner}/{repo}#{pr_number} | "
-            f"risk={report.risk_level} | findings={len(report.findings)}"
+    if result.get("error") or not result.get("review_report"):
+        logger.error(
+            f"[Webhook] Review failed for {owner}/{repo}#{pr_number}: "
+            f"{result.get('error') or 'Empty review report'}"
         )
+        return
+
+    report = result["review_report"]
+    logger.info(
+        f"[Webhook] Completed {owner}/{repo}#{pr_number} | "
+        f"risk={report.risk_level} | findings={len(report.findings)}"
+    )
+    comment_body = format_review_comment(report)
+    comment_result = await post_pr_comment(owner, repo, pr_number, comment_body)
+    logger.info(f"[Webhook] Comment write-back for {owner}/{repo}#{pr_number}: {comment_result}")
 
 
 @router.post("/github")

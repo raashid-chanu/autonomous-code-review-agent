@@ -5,13 +5,15 @@ An event-driven, production-grade AI Pull Request review service specialized for
 ## Architecture & Request Flow
 
 1. **Webhook & API Layer (app/api/):**
-   - POST /api/v1/webhooks/github verifies GitHub X-Hub-Signature-256 HMAC-SHA256 signatures in constant time and queues reviews asynchronously via FastAPI BackgroundTasks.
-   - POST /api/v1/reviews/analyze provides an on-demand REST endpoint returning validated findings and execution latency.
+   - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time and queues reviews asynchronously via FastAPI `BackgroundTasks`.
+   - `POST /api/v1/reviews/analyze` provides an on-demand REST endpoint returning validated findings and execution latency.
 2. **GitHub MCP Tool Server (app/mcp_server/github_mcp.py):**
-   - Built using the official MCP v2 SDK (MCPServer), decoupling GitHub API integration (get_pr_diff, get_file_content) from the reasoning agent.
+   - Built using the official MCP v2 SDK (`MCPServer`), decoupling GitHub API integration (`get_pr_diff`, `get_file_content`, `post_pr_comment`) from the reasoning agent.
 3. **Async State-Machine Workflow (app/agent/):**
-   - **Node 1 (fetch_diff_node):** Fetches unified PR diffs via MCP and short-circuits cleanly on invalid PRs or rate limits.
-   - **Node 2 (analyze_code_node):** Evaluates diffs for logic bugs, security vulnerabilities, ML train/test data leakage, and async FastAPI bottlenecks—enforcing a strict CodeReviewReport Pydantic schema with exponential backoff retries on transient 503/429 API errors.
+   - **Node 1 (`fetch_diff_node`):** Fetches unified PR diffs via MCP and short-circuits cleanly on invalid PRs or rate limits.
+   - **Node 2 (`analyze_code_node`):** Evaluates diffs for logic bugs, security vulnerabilities, ML train/test data leakage, and async FastAPI bottlenecks—enforcing a strict `CodeReviewReport` Pydantic schema with exponential backoff retries on transient 503/429 API errors.
+4. **Automatic PR Comment Write-Back:**
+   - After a webhook-triggered review succeeds inside `_run_background_review`, `format_review_comment` renders the `CodeReviewReport` (summary, risk level, and structured findings) into GitHub-flavored Markdown and posts it to the PR via `post_pr_comment` (`POST /repos/{owner}/{repo}/issues/{pr_number}/comments`). If `GITHUB_TOKEN` is unset or still using the placeholder value, write-back cleanly logs and skips without failing.
 
 ## Evaluation Benchmarks
 
@@ -37,6 +39,20 @@ Evaluated against a 6-case golden PR dataset (evals/dataset.json) covering SQL i
    Copy-Item .env.example .env
    # Add GEMINI_API_KEY, GITHUB_TOKEN, and GITHUB_WEBHOOK_SECRET in .env
 4. Run the API server, evaluation suite, and unit tests:
-   python -m uvicorn app.main:app --reload --port 8001
-   python -m evals.run_evals
-   python -m pytest -v
+   ```powershell
+   .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8001
+   .\.venv\Scripts\python.exe -m evals.run_evals
+   .\.venv\Scripts\python.exe -m pytest -v
+   ```
+
+## Local Webhook Testing
+
+With the server running on port `8001` and `GITHUB_WEBHOOK_SECRET` set in `.env`, send a signed `pull_request` event locally from PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import hashlib, hmac, httpx, json; secret='your_local_webhook_secret'; body=json.dumps({'action':'opened','repository':{'name':'fastapi','owner':{'login':'fastapi'}},'pull_request':{'number':1}}).encode(); sig='sha256='+hmac.new(secret.encode(),body,hashlib.sha256).hexdigest(); r=httpx.post('http://127.0.0.1:8001/api/v1/webhooks/github', content=body, headers={'X-GitHub-Event':'pull_request','X-Hub-Signature-256':sig,'Content-Type':'application/json'}); print(r.status_code, r.json())"
+```
+
+## Continuous Integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `python -m pytest -v` on `ubuntu-latest` with Python 3.11 for every push and pull request targeting `main`.

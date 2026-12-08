@@ -58,5 +58,29 @@ async def get_file_content(owner: str, repo: str, path: str, ref: str = "main") 
         return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
 
 
+@mcp.tool()
+async def post_pr_comment(owner: str, repo: str, pr_number: int, body: str) -> str:
+    """Post a Markdown review comment on a GitHub Pull Request."""
+    token = os.getenv("GITHUB_TOKEN")
+    if not token or token == "your_github_personal_access_token_here":
+        return "Skipped: GITHUB_TOKEN not configured."
+
+    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/issues/{pr_number}/comments"
+    headers = _get_headers()
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.post(url, headers=headers, json={"body": body})
+        if response.status_code == 404:
+            return f"Error: PR #{pr_number} not found in {owner}/{repo}."
+        if response.status_code in (401, 403):
+            return (
+                f"Error: GitHub API rejected comment ({response.status_code}). "
+                "Check GITHUB_TOKEN permissions."
+            )
+        response.raise_for_status()
+        data = response.json()
+        return f"Posted comment to {owner}/{repo}#{pr_number}: {data.get('html_url', 'ok')}"
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")
