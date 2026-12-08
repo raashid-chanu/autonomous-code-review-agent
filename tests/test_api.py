@@ -5,7 +5,7 @@ import json
 from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 from app.agent.schemas import CodeFinding, CodeReviewReport
-from app.api.webhooks import format_review_comment
+from app.api.webhooks import clear_delivery_cache, format_review_comment
 from app.main import app
 from app.mcp_server.github_mcp import post_pr_comment
 
@@ -240,3 +240,133 @@ def test_post_pr_comment_skips_when_token_not_configured(monkeypatch) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", "your_github_personal_access_token_here")
     result_placeholder = asyncio.run(post_pr_comment("acme", "backend", 1, "Review body"))
     assert result_placeholder == "Skipped: GITHUB_TOKEN not configured."
+
+
+def test_github_webhook_deduplicates_repeated_delivery_id(monkeypatch) -> None:
+    clear_delivery_cache()
+    secret = "webhook-test-secret"
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+    report = _sample_report()
+    mock_ainvoke = AsyncMock(
+        return_value={
+            "owner": "acme",
+            "repo": "backend",
+            "pr_number": 77,
+            "raw_diff": "diff",
+            "review_report": report,
+            "error": None,
+        }
+    )
+    mock_post_comment = AsyncMock(return_value="Posted comment")
+    monkeypatch.setattr("app.api.webhooks.review_graph.ainvoke", mock_ainvoke)
+    monkeypatch.setattr("app.api.webhooks.post_pr_comment", mock_post_comment)
+
+    payload = {
+        "action": "opened",
+        "repository": {"name": "backend", "owner": {"login": "acme"}},
+        "pull_request": {"number": 77},
+    }
+    body = json.dumps(payload).encode("utf-8")
+    sig = _sign_payload(body, secret)
+    headers = {
+        "X-GitHub-Event": "pull_request",
+        "X-GitHub-Delivery": "delivery-uuid-001",
+        "X-Hub-Signature-256": sig,
+        "Content-Type": "application/json",
+    }
+
+    first = client.post("/api/v1/webhooks/github", content=body, headers=headers)
+    assert first.status_code == 200
+    assert first.json() == {"status": "queued", "pr": "acme/backend#77"}
+
+    second = client.post("/api/v1/webhooks/github", content=body, headers=headers)
+    assert second.status_code == 200
+    assert second.json() == {"status": "duplicate", "delivery_id": "delivery-uuid-001"}
+
+    mock_ainvoke.assert_awaited_once()
+    mock_post_comment.assert_awaited_once()
+
+
+def test_github_webhook_invalid_signature_does_not_poison_delivery_cache(monkeypatch) -> None:
+    clear_delivery_cache()
+    secret = "webhook-test-secret"
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+    mock_ainvoke = AsyncMock(
+        return_value={
+            "owner": "acme",
+            "repo": "backend",
+            "pr_number": 88,
+            "raw_diff": "diff",
+            "review_report": _sample_report(),
+            "error": None,
+        }
+    )
+    mock_post_comment = AsyncMock(return_value="Posted comment")
+    monkeypatch.setattr("app.api.webhooks.review_graph.ainvoke", mock_ainvoke)
+    monkeypatch.setattr("app.api.webhooks.post_pr_comment", mock_post_comment)
+
+    body = json.dumps(
+        {
+            "action": "synchronize",
+            "repository": {"name": "backend", "owner": {"login": "acme"}},
+            "pull_request": {"number": 88},
+        }
+    ).encode("utf-8")
+
+    bad_resp = client.post(
+        "/api/v1/webhooks/github",
+        content=body,
+        headers={
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": "delivery-uuid-002",
+            "X-Hub-Signature-256": "sha256=badsignature",
+            "Content-Type": "application/json",
+        },
+    )
+    assert bad_resp.status_code == 401
+
+    good_resp = client.post(
+        "/api/v1/webhooks/github",
+        content=body,
+        headers={
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": "delivery-uuid-002",
+            "X-Hub-Signature-256": _sign_payload(body, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert good_resp.status_code == 200
+    assert good_resp.json()["status"] == "queued"
+    mock_ainvoke.assert_awaited_once()
+
+
+def test_github_webhook_rejects_malformed_payload_with_400(monkeypatch) -> None:
+    clear_delivery_cache()
+    secret = "webhook-test-secret"
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+    bad_json = b"{not-valid-json"
+    resp_json = client.post(
+        "/api/v1/webhooks/github",
+        content=bad_json,
+        headers={
+            "X-GitHub-Event": "pull_request",
+            "X-Hub-Signature-256": _sign_payload(bad_json, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp_json.status_code == 400
+
+    incomplete = json.dumps({"action": "opened"}).encode("utf-8")
+    resp_missing = client.post(
+        "/api/v1/webhooks/github",
+        content=incomplete,
+        headers={
+            "X-GitHub-Event": "pull_request",
+            "X-Hub-Signature-256": _sign_payload(incomplete, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp_missing.status_code == 400

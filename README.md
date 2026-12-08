@@ -11,7 +11,7 @@ An event-driven, production-grade AI Pull Request review service specialized for
 
 1. **Web Frontend & API Layer (app/main.py, app/static/index.html, app/api/):**
    - `GET /` serves the interactive web frontend for analyzing any public GitHub PR URL and viewing structured findings with risk badges and Markdown export.
-   - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time and queues reviews asynchronously via FastAPI `BackgroundTasks`.
+   - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time, deduplicates retried deliveries via `X-GitHub-Delivery` (bounded TTL cache), validates payloads, and queues reviews asynchronously via FastAPI `BackgroundTasks`.
    - `POST /api/v1/reviews/analyze` provides an on-demand REST endpoint returning validated findings and execution latency.
 2. **GitHub MCP Tool Server (app/mcp_server/github_mcp.py):**
    - Built using the official MCP v2 SDK (`MCPServer`), decoupling GitHub API integration (`get_pr_diff`, `get_file_content`, `post_pr_comment`) from the reasoning agent.
