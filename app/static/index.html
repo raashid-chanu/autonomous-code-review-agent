@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Code Review Agent</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121932;
+      --surface-2: #182142;
+      --border: #26335c;
+      --text: #e8ecf8;
+      --muted: #9aa7cc;
+      --accent: #6366f1;
+      --accent-hover: #7c7ff5;
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.15);
+      --blue: #38bdf8;
+      --blue-bg: rgba(56, 189, 248, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #172044 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.55;
+    }
+
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+
+    .brand h1 {
+      margin: 0 0 6px;
+      font-size: 1.75rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .pill:hover {
+      border-color: var(--accent);
+      background: var(--surface-2);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .dot.ok {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    .dot.err {
+      background: var(--red);
+    }
+
+    .card {
+      background: rgba(18, 25, 50, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      margin-bottom: 22px;
+    }
+
+    .field-group {
+      margin-bottom: 16px;
+    }
+
+    label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    input {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.95rem;
+      font-family: var(--sans);
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    input:focus {
+      border-color: var(--accent);
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 140px;
+      gap: 12px;
+    }
+
+    @media (max-width: 640px) {
+      .grid-3 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .examples {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-family: var(--mono);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .chip:hover {
+      border-color: var(--accent);
+      background: #202c58;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 22px;
+      font-size: 0.96rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      transition: background 0.15s, opacity 0.15s;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent);
+    }
+
+    .status-note {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      display: none;
+    }
+
+    .btn-primary.loading .spinner {
+      display: inline-block;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .error-box {
+      display: none;
+      background: var(--red-bg);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 20px;
+      font-size: 0.92rem;
+    }
+
+    .results {
+      display: none;
+    }
+
+    .report-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-family: var(--mono);
+    }
+
+    .risk-low, .sev-low {
+      background: var(--green-bg);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .risk-medium, .sev-medium {
+      background: var(--amber-bg);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .risk-high, .sev-high, .sev-critical {
+      background: var(--red-bg);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.4);
+    }
+
+    .cat-badge {
+      background: var(--blue-bg);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .pr-link {
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.9rem;
+      text-decoration: none;
+    }
+
+    .pr-link:hover {
+      text-decoration: underline;
+    }
+
+    .summary-text {
+      margin: 0;
+      font-size: 0.98rem;
+      color: #dbe3f8;
+    }
+
+    .findings-title {
+      margin: 22px 0 12px;
+      font-size: 1rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .finding {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+
+    .finding-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .finding-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .file-path {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 10px;
+      word-break: break-all;
+    }
+
+    .finding-section {
+      margin: 8px 0 0;
+      font-size: 0.9rem;
+      color: #d3dcf5;
+    }
+
+    .finding-section strong {
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .empty-findings {
+      background: var(--green-bg);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 10px;
+      padding: 16px;
+      color: #a7f3d0;
+      font-size: 0.94rem;
+    }
+
+    details {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    code {
+      font-family: var(--mono);
+      background: var(--bg);
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      font-size: 0.83rem;
+      color: #c7d2fe;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>Autonomous Code Review Agent</h1>
+        <p>AI Pull Request reviewer for Python, FastAPI, and AI/ML codebases (Gemini + MCP).</p>
+      </div>
+      <div class="header-actions">
+        <span class="pill" id="health-pill" title="Backend health status">
+          <span class="dot" id="health-dot"></span>
+          <span id="health-text">Checking API...</span>
+        </span>
+        <a class="pill" href="/docs" target="_blank" rel="noopener">Swagger Docs</a>
+        <a class="pill" href="https://github.com/raashid-chanu/autonomous-code-review-agent" target="_blank" rel="noopener">GitHub Repo</a>
+      </div>
+    </header>
+
+    <section class="card">
+      <form id="review-form">
+        <div class="field-group">
+          <label for="pr-url">Paste GitHub PR URL (optional)</label>
+          <input
+            id="pr-url"
+            type="url"
+            placeholder="https://github.com/fastapi/fastapi/pull/1"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="grid-3">
+          <div class="field-group">
+            <label for="owner">Owner</label>
+            <input id="owner" type="text" value="fastapi" required />
+          </div>
+          <div class="field-group">
+            <label for="repo">Repository</label>
+            <input id="repo" type="text" value="fastapi" required />
+          </div>
+          <div class="field-group">
+            <label for="pr-number">PR #</label>
+            <input id="pr-number" type="number" min="1" value="1" required />
+          </div>
+        </div>
+
+        <div class="examples">
+          <span>Quick examples:</span>
+          <button type="button" class="chip" data-owner="fastapi" data-repo="fastapi" data-pr="1">fastapi/fastapi#1</button>
+          <button type="button" class="chip" data-owner="tiangolo" data-repo="sqlmodel" data-pr="10">tiangolo/sqlmodel#10</button>
+          <button type="button" class="chip" data-owner="encode" data-repo="httpx" data-pr="3000">encode/httpx#3000</button>
+        </div>
+
+        <div class="actions">
+          <button type="submit" class="btn-primary" id="submit-btn">
+            <span class="spinner"></span>
+            <span id="submit-label">Analyze Pull Request</span>
+          </button>
+          <span class="status-note" id="timer-note"></span>
+        </div>
+      </form>
+    </section>
+
+    <div class="error-box" id="error-box"></div>
+
+    <section class="card results" id="results-card">
+      <div class="report-header">
+        <div class="meta-row">
+          <span class="badge" id="risk-badge">LOW RISK</span>
+          <a class="pr-link" id="pr-link" href="#" target="_blank" rel="noopener"></a>
+          <span class="status-note" id="latency-text"></span>
+        </div>
+        <button type="button" class="btn-secondary" id="copy-md-btn">Copy Markdown</button>
+      </div>
+
+      <p class="summary-text" id="summary-text"></p>
+
+      <h2 class="findings-title" id="findings-heading">Findings</h2>
+      <div id="findings-list"></div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>Automatic GitHub Webhook Setup</summary>
+        <p style="margin-top: 10px;">
+          To auto-review Pull Requests and post Markdown comments back to GitHub automatically, add a webhook in your GitHub repository settings pointing to
+          <code>https://autonomous-code-review-agent-one.vercel.app/api/v1/webhooks/github</code>
+          with content type <code>application/json</code>, your <code>GITHUB_WEBHOOK_SECRET</code>, and the <strong>Pull requests</strong> event.
+        </p>
+      </details>
+    </section>
+  </div>
+
+  <script>
+    const healthDot = document.getElementById("health-dot");
+    const healthText = document.getElementById("health-text");
+    const prUrlInput = document.getElementById("pr-url");
+    const ownerInput = document.getElementById("owner");
+    const repoInput = document.getElementById("repo");
+    const prNumberInput = document.getElementById("pr-number");
+    const form = document.getElementById("review-form");
+    const submitBtn = document.getElementById("submit-btn");
+    const submitLabel = document.getElementById("submit-label");
+    const timerNote = document.getElementById("timer-note");
+    const errorBox = document.getElementById("error-box");
+    const resultsCard = document.getElementById("results-card");
+    const riskBadge = document.getElementById("risk-badge");
+    const prLink = document.getElementById("pr-link");
+    const latencyText = document.getElementById("latency-text");
+    const summaryText = document.getElementById("summary-text");
+    const findingsHeading = document.getElementById("findings-heading");
+    const findingsList = document.getElementById("findings-list");
+    const copyMdBtn = document.getElementById("copy-md-btn");
+
+    let lastReportData = null;
+
+    async function checkHealth() {
+      try {
+        const res = await fetch("/health");
+        if (!res.ok) throw new Error("Health check failed");
+        const data = await res.json();
+        if (data.status === "ok") {
+          healthDot.className = "dot ok";
+          healthText.textContent = "API Online";
+        } else {
+          throw new Error("Unexpected status");
+        }
+      } catch {
+        healthDot.className = "dot err";
+        healthText.textContent = "API Unavailable";
+      }
+    }
+
+    prUrlInput.addEventListener("input", () => {
+      const match = prUrlInput.value.trim().match(
+        /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i
+      );
+      if (match) {
+        ownerInput.value = match[1];
+        repoInput.value = match[2];
+        prNumberInput.value = match[3];
+      }
+    });
+
+    document.querySelectorAll(".chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        ownerInput.value = chip.dataset.owner;
+        repoInput.value = chip.dataset.repo;
+        prNumberInput.value = chip.dataset.pr;
+        prUrlInput.value = `https://github.com/${chip.dataset.owner}/${chip.dataset.repo}/pull/${chip.dataset.pr}`;
+      });
+    });
+
+    function buildMarkdown(data) {
+      const { report } = data;
+      const lines = [
+        "## Autonomous Code Review",
+        "",
+        `**Risk Level:** \`${report.risk_level.toUpperCase()}\``,
+        "",
+        "### Summary",
+        report.summary,
+        "",
+        "### Findings",
+      ];
+      if (!report.findings.length) {
+        lines.push("", "No actionable issues found.");
+        return lines.join("\n");
+      }
+      report.findings.forEach((f, idx) => {
+        lines.push(
+          "",
+          `#### ${idx + 1}. [${f.severity.toUpperCase()}] ${f.title}`,
+          `- **Category:** \`${f.category}\``,
+          `- **File:** \`${f.file_path}\``,
+          `- **Explanation:** ${f.explanation}`,
+          `- **Suggested Fix:** ${f.suggested_fix}`
+        );
+      });
+      return lines.join("\n");
+    }
+
+    function renderReport(data) {
+      lastReportData = data;
+      const { owner, repo, pr_number, latency_ms, report } = data;
+      const risk = (report.risk_level || "low").toLowerCase();
+
+      riskBadge.className = `badge risk-${risk}`;
+      riskBadge.textContent = `${risk.toUpperCase()} RISK`;
+
+      prLink.href = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pull/${pr_number}`;
+      prLink.textContent = `${owner}/${repo}#${pr_number}`;
+      latencyText.textContent = `${latency_ms} ms`;
+      summaryText.textContent = report.summary;
+
+      findingsList.innerHTML = "";
+      findingsHeading.textContent = `Findings (${report.findings.length})`;
+
+      if (!report.findings.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-findings";
+        empty.textContent = "No actionable bugs, security issues, ML leakage, or performance bottlenecks detected.";
+        findingsList.appendChild(empty);
+      } else {
+        report.findings.forEach((f) => {
+          const item = document.createElement("div");
+          item.className = "finding";
+
+          const top = document.createElement("div");
+          top.className = "finding-top";
+
+          const sev = document.createElement("span");
+          sev.className = `badge sev-${(f.severity || "medium").toLowerCase()}`;
+          sev.textContent = f.severity;
+
+          const cat = document.createElement("span");
+          cat.className = "badge cat-badge";
+          cat.textContent = f.category;
+
+          const title = document.createElement("h3");
+          title.className = "finding-title";
+          title.textContent = f.title;
+
+          top.append(sev, cat, title);
+
+          const file = document.createElement("div");
+          file.className = "file-path";
+          file.textContent = f.file_path;
+
+          const exp = document.createElement("p");
+          exp.className = "finding-section";
+          const expLabel = document.createElement("strong");
+          expLabel.textContent = "Explanation: ";
+          exp.append(expLabel, document.createTextNode(f.explanation));
+
+          const fix = document.createElement("p");
+          fix.className = "finding-section";
+          const fixLabel = document.createElement("strong");
+          fixLabel.textContent = "Suggested Fix: ";
+          fix.append(fixLabel, document.createTextNode(f.suggested_fix));
+
+          item.append(top, file, exp, fix);
+          findingsList.appendChild(item);
+        });
+      }
+
+      resultsCard.style.display = "block";
+    }
+
+    copyMdBtn.addEventListener("click", async () => {
+      if (!lastReportData) return;
+      try {
+        await navigator.clipboard.writeText(buildMarkdown(lastReportData));
+        copyMdBtn.textContent = "Copied!";
+        setTimeout(() => { copyMdBtn.textContent = "Copy Markdown"; }, 1800);
+      } catch {
+        copyMdBtn.textContent = "Copy failed";
+      }
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorBox.style.display = "none";
+      resultsCard.style.display = "none";
+
+      const owner = ownerInput.value.trim();
+      const repo = repoInput.value.trim();
+      const pr_number = Number(prNumberInput.value);
+
+      submitBtn.disabled = true;
+      submitBtn.classList.add("loading");
+      submitLabel.textContent = "Analyzing PR...";
+
+      const started = performance.now();
+      const ticker = setInterval(() => {
+        const secs = ((performance.now() - started) / 1000).toFixed(1);
+        timerNote.textContent = `Fetching diff & running Gemini (${secs}s)...`;
+      }, 100);
+
+      try {
+        const res = await fetch("/api/v1/reviews/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ owner, repo, pr_number }),
+        });
+        const payload = await res.json();
+        if (!res.ok) {
+          throw new Error(payload.detail || `Request failed with status ${res.status}`);
+        }
+        renderReport(payload);
+        timerNote.textContent = "";
+      } catch (err) {
+        errorBox.textContent = err.message || "Unexpected error analyzing Pull Request.";
+        errorBox.style.display = "block";
+        timerNote.textContent = "";
+      } finally {
+        clearInterval(ticker);
+        submitBtn.disabled = false;
+        submitBtn.classList.remove("loading");
+        submitLabel.textContent = "Analyze Pull Request";
+      }
+    });
+
+    checkHealth();
+  </script>
+</body>
+</html>

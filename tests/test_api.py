@@ -33,10 +33,15 @@ def _sample_report() -> CodeReviewReport:
     )
 
 
-def test_root_redirects_to_docs() -> None:
-    response = client.get("/", follow_redirects=False)
-    assert response.status_code == 307
-    assert response.headers["location"] == "/docs"
+def test_root_serves_frontend_and_docs_available() -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Autonomous Code Review Agent" in response.text
+    assert "/api/v1/reviews/analyze" in response.text
+
+    docs_response = client.get("/docs")
+    assert docs_response.status_code == 200
 
 
 def test_health_check() -> None:

@@ -1,5 +1,6 @@
-﻿from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+﻿from pathlib import Path
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from app.api.reviews import router as reviews_router
 from app.api.webhooks import router as webhooks_router
 
@@ -12,10 +13,12 @@ app = FastAPI(
 app.include_router(reviews_router)
 app.include_router(webhooks_router)
 
+_INDEX_HTML = (Path(__file__).resolve().parent / "static" / "index.html").read_text(encoding="utf-8")
 
-@app.get("/", include_in_schema=False)
-def root() -> RedirectResponse:
-    return RedirectResponse(url="/docs")
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def frontend() -> HTMLResponse:
+    return HTMLResponse(content=_INDEX_HTML)
 
 
 @app.get("/health")
