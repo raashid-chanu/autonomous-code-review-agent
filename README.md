@@ -2,9 +2,15 @@
 
 An event-driven, production-grade AI Pull Request review service specialized for **Python, FastAPI, and AI/ML codebases**. Built with **FastAPI**, **Model Context Protocol (MCP v2)**, **Google Gemini (gemini-3.5-flash-lite)**, and **Pydantic** structured outputs.
 
+- **Live Web UI:** https://autonomous-code-review-agent-one.vercel.app
+- **Swagger / OpenAPI Docs:** https://autonomous-code-review-agent-one.vercel.app/docs
+
+![Autonomous Code Review Agent Live UI](docs/preview.png)
+
 ## Architecture & Request Flow
 
-1. **Webhook & API Layer (app/api/):**
+1. **Web Frontend & API Layer (app/main.py, app/static/index.html, app/api/):**
+   - `GET /` serves the interactive web frontend for analyzing any public GitHub PR URL and viewing structured findings with risk badges and Markdown export.
    - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time and queues reviews asynchronously via FastAPI `BackgroundTasks`.
    - `POST /api/v1/reviews/analyze` provides an on-demand REST endpoint returning validated findings and execution latency.
 2. **GitHub MCP Tool Server (app/mcp_server/github_mcp.py):**
