@@ -2,7 +2,11 @@
 import os
 import httpx
 from dotenv import load_dotenv
-from mcp.server.mcpserver import MCPServer
+
+try:
+    from mcp.server.mcpserver import MCPServer
+except ImportError:  # pragma: no cover - fallback for MCP v1 environments
+    from mcp.server.fastmcp import FastMCP as MCPServer
 
 load_dotenv()
 

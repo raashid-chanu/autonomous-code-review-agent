@@ -4,7 +4,7 @@ pydantic-settings
 python-dotenv
 google-genai
 langgraph
-mcp[cli]
+mcp[cli]>=2.0.0
 langchain-mcp-adapters
 httpx
 pytest
