@@ -4,6 +4,10 @@ from pydantic import BaseModel, Field
 
 class CodeFinding(BaseModel):
     file_path: str = Field(description="Path of the file containing the issue.")
+    line_number: int | None = Field(
+        default=None,
+        description="1-based line number in the new file where the issue occurs, if identifiable from the diff.",
+    )
     severity: Literal["critical", "high", "medium", "low"] = Field(
         description="Severity level of the finding."
     )
@@ -13,6 +17,10 @@ class CodeFinding(BaseModel):
     title: str = Field(description="Short, clear title of the issue.")
     explanation: str = Field(description="Why this is a problem in production.")
     suggested_fix: str = Field(description="Concrete code or design fix.")
+    code_snippet: str | None = Field(
+        default=None,
+        description="Relevant diff snippet around the finding.",
+    )
 
 
 class CodeReviewReport(BaseModel):

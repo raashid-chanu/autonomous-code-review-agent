@@ -3,6 +3,7 @@ import os
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from app.agent.diff_utils import enrich_report_with_diff
 from app.agent.schemas import CodeReviewReport
 from app.agent.state import ReviewState
 from app.mcp_server.github_mcp import get_pr_diff
@@ -16,6 +17,7 @@ Focus strictly on high-signal issues in Python, FastAPI, and AI/ML codebases:
 3. ML/Data issues (train/test data leakage, unseeded randomness, silent NaN propagation).
 4. Performance bottlenecks (blocking I/O in async FastAPI routes, N+1 queries).
 
+When an issue appears on an added or modified line in the diff, provide its exact 1-based new-file line_number from the @@ hunk header (leave code_snippet null).
 Ignore trivial formatting nitpicks unless they cause real bugs. Be concise and concrete."""
 
 
@@ -55,6 +57,7 @@ async def analyze_code_node(state: ReviewState) -> dict:
                 ),
             )
             report = CodeReviewReport.model_validate_json(response.text)
+            enrich_report_with_diff(report, state["raw_diff"])
             return {"review_report": report, "error": None}
         except Exception as exc:
             last_error = str(exc)

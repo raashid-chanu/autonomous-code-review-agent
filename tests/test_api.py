@@ -4,12 +4,26 @@ import hmac
 import json
 from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
+import pytest
+from app.agent.diff_utils import (
+    build_inline_comments,
+    enrich_report_with_diff,
+    parse_unified_diff,
+)
 from app.agent.schemas import CodeFinding, CodeReviewReport
+from app.api.store import clear_rate_limits, clear_review_history
 from app.api.webhooks import clear_delivery_cache, format_review_comment
 from app.main import app
-from app.mcp_server.github_mcp import post_pr_comment
+from app.mcp_server.github_mcp import post_pr_comment, post_pr_review
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _reset_stores() -> None:
+    clear_delivery_cache()
+    clear_rate_limits()
+    clear_review_history()
 
 
 def _sign_payload(body: bytes, secret: str) -> str:
@@ -370,3 +384,222 @@ def test_github_webhook_rejects_malformed_payload_with_400(monkeypatch) -> None:
         },
     )
     assert resp_missing.status_code == 400
+
+
+def test_parse_unified_diff_enrich_and_inline_comments() -> None:
+    sample_diff = (
+        "diff --git a/app/db/queries.py b/app/db/queries.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/app/db/queries.py\n"
+        "+++ b/app/db/queries.py\n"
+        "@@ -10,2 +10,3 @@ def fetch_user(cursor, user_id):\n"
+        "     # lookup user\n"
+        "+    cursor.execute(f'SELECT * FROM users WHERE id = {user_id}')\n"
+        "     return cursor.fetchone()\n"
+    )
+    parsed = parse_unified_diff(sample_diff)
+    assert parsed.files_changed == ["app/db/queries.py"]
+    assert parsed.additions == 1
+    assert parsed.deletions == 0
+    assert 11 in parsed.file_lines["app/db/queries.py"]
+
+    report = CodeReviewReport(
+        summary="SQL injection detected.",
+        risk_level="high",
+        findings=[
+            CodeFinding(
+                file_path="app/db/queries.py",
+                line_number=11,
+                severity="critical",
+                category="security",
+                title="Unsanitized SQL interpolation",
+                explanation="User input is interpolated directly into SQL.",
+                suggested_fix="Use parameterized queries.",
+            ),
+            CodeFinding(
+                file_path="app/db/queries.py",
+                line_number=999,
+                severity="low",
+                category="style",
+                title="Out-of-diff line",
+                explanation="Line does not exist in diff.",
+                suggested_fix="Ignore.",
+            ),
+        ],
+    )
+
+    enrich_report_with_diff(report, sample_diff)
+    assert report.findings[0].line_number == 11
+    assert "cursor.execute" in (report.findings[0].code_snippet or "")
+    assert report.findings[1].line_number is None
+
+    inline = build_inline_comments(report, sample_diff)
+    assert len(inline) == 1
+    assert inline[0]["path"] == "app/db/queries.py"
+    assert inline[0]["line"] == 11
+    assert inline[0]["side"] == "RIGHT"
+
+
+def test_analyze_records_history_and_diff_stats(monkeypatch) -> None:
+    sample_diff = (
+        "--- a/app/main.py\n"
+        "+++ b/app/main.py\n"
+        "@@ -1,1 +1,2 @@\n"
+        " app = FastAPI()\n"
+        "+print('hello')\n"
+    )
+    report = _sample_report()
+    mock_ainvoke = AsyncMock(
+        return_value={
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 5,
+            "raw_diff": sample_diff,
+            "review_report": report,
+            "error": None,
+        }
+    )
+    monkeypatch.setattr("app.api.reviews.review_graph.ainvoke", mock_ainvoke)
+
+    resp = client.post(
+        "/api/v1/reviews/analyze",
+        json={"owner": "acme", "repo": "api", "pr_number": 5},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["diff_stats"] == {"files_changed": 1, "additions": 1, "deletions": 0}
+
+    hist = client.get("/api/v1/reviews/history?limit=5")
+    assert hist.status_code == 200
+    items = hist.json()["items"]
+    assert len(items) == 1
+    assert items[0]["owner"] == "acme"
+    assert items[0]["repo"] == "api"
+    assert items[0]["pr_number"] == 5
+    assert items[0]["source"] == "api"
+
+
+def test_analyze_rate_limit_returns_429(monkeypatch) -> None:
+    monkeypatch.setenv("ANALYZE_RATE_LIMIT_PER_MIN", "2")
+    mock_ainvoke = AsyncMock(
+        return_value={
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 1,
+            "raw_diff": "",
+            "review_report": _sample_report(),
+            "error": None,
+        }
+    )
+    monkeypatch.setattr("app.api.reviews.review_graph.ainvoke", mock_ainvoke)
+
+    for _ in range(2):
+        ok_resp = client.post(
+            "/api/v1/reviews/analyze",
+            json={"owner": "acme", "repo": "api", "pr_number": 1},
+        )
+        assert ok_resp.status_code == 200
+
+    limited = client.post(
+        "/api/v1/reviews/analyze",
+        json={"owner": "acme", "repo": "api", "pr_number": 1},
+    )
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers
+
+
+def test_github_webhook_posts_inline_review_when_lines_match(monkeypatch) -> None:
+    secret = "webhook-test-secret"
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+    sample_diff = (
+        "--- a/app/db/queries.py\n"
+        "+++ b/app/db/queries.py\n"
+        "@@ -10,1 +10,2 @@\n"
+        " def f():\n"
+        "+    cursor.execute(f'SELECT {x}')\n"
+    )
+    report = CodeReviewReport(
+        summary="Inline issue found.",
+        risk_level="high",
+        findings=[
+            CodeFinding(
+                file_path="app/db/queries.py",
+                line_number=11,
+                severity="critical",
+                category="security",
+                title="SQL injection",
+                explanation="Unsafe interpolation.",
+                suggested_fix="Parameterize.",
+            )
+        ],
+    )
+    mock_ainvoke = AsyncMock(
+        return_value={
+            "owner": "acme",
+            "repo": "backend",
+            "pr_number": 99,
+            "raw_diff": sample_diff,
+            "review_report": report,
+            "error": None,
+        }
+    )
+    mock_post_review = AsyncMock(return_value="Posted PR review (1 inline)")
+    monkeypatch.setattr("app.api.webhooks.review_graph.ainvoke", mock_ainvoke)
+    monkeypatch.setattr("app.api.webhooks.post_pr_review", mock_post_review)
+
+    body = json.dumps(
+        {
+            "action": "opened",
+            "repository": {"name": "backend", "owner": {"login": "acme"}},
+            "pull_request": {"number": 99},
+        }
+    ).encode("utf-8")
+    resp = client.post(
+        "/api/v1/webhooks/github",
+        content=body,
+        headers={
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": "delivery-inline-1",
+            "X-Hub-Signature-256": _sign_payload(body, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp.status_code == 200
+    mock_post_review.assert_awaited_once()
+    inline_arg = mock_post_review.await_args.args[4]
+    assert len(inline_arg) == 1
+    assert inline_arg[0]["line"] == 11
+
+
+def test_post_pr_review_falls_back_to_comment_on_422(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "example-token-for-unit-test")
+
+    class _MockResponse:
+        status_code = 422
+
+    class _MockClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return _MockResponse()
+
+    mock_fallback = AsyncMock(return_value="Posted fallback comment")
+    monkeypatch.setattr("app.mcp_server.github_mcp.httpx.AsyncClient", lambda **kw: _MockClient())
+    monkeypatch.setattr("app.mcp_server.github_mcp.post_pr_comment", mock_fallback)
+
+    result = asyncio.run(
+        post_pr_review(
+            "acme",
+            "backend",
+            1,
+            "Summary body",
+            [{"path": "app/main.py", "line": 5, "side": "RIGHT", "body": "Fix"}],
+        )
+    )
+    assert "Inline review fallback (422)" in result
+    mock_fallback.assert_awaited_once()

@@ -10,16 +10,17 @@ An event-driven, production-grade AI Pull Request review service specialized for
 ## Architecture & Request Flow
 
 1. **Web Frontend & API Layer (app/main.py, app/static/index.html, app/api/):**
-   - `GET /` serves the interactive web frontend for analyzing any public GitHub PR URL and viewing structured findings with risk badges and Markdown export.
-   - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time, deduplicates retried deliveries via `X-GitHub-Delivery` (bounded TTL cache), validates payloads, and queues reviews asynchronously via FastAPI `BackgroundTasks`.
-   - `POST /api/v1/reviews/analyze` provides an on-demand REST endpoint returning validated findings and execution latency.
+   - `GET /` serves the interactive web frontend for analyzing any public GitHub PR URL, displaying diff stats, syntax-formatted diff snippets per finding, Markdown export, and a **Recent Reviews** history feed.
+   - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time, deduplicates retried deliveries via `X-GitHub-Delivery`, validates payloads, and queues reviews asynchronously via FastAPI `BackgroundTasks`.
+   - `POST /api/v1/reviews/analyze` provides an on-demand REST endpoint with sliding-window IP rate limiting (`429` + `Retry-After`) returning validated findings, diff stats, and execution latency.
+   - `GET /api/v1/reviews/history` returns recent PR review runs (in-memory by default, with optional Upstash Redis REST persistence).
 2. **GitHub MCP Tool Server (app/mcp_server/github_mcp.py):**
-   - Built using the official MCP v2 SDK (`MCPServer`), decoupling GitHub API integration (`get_pr_diff`, `get_file_content`, `post_pr_comment`) from the reasoning agent.
+   - Built using the official MCP v2 SDK (`MCPServer`), decoupling GitHub API integration (`get_pr_diff`, `get_file_content`, `post_pr_comment`, `post_pr_review`) from the reasoning agent.
 3. **Async State-Machine Workflow (app/agent/):**
    - **Node 1 (`fetch_diff_node`):** Fetches unified PR diffs via MCP and short-circuits cleanly on invalid PRs or rate limits.
-   - **Node 2 (`analyze_code_node`):** Evaluates diffs for logic bugs, security vulnerabilities, ML train/test data leakage, and async FastAPI bottlenecks—enforcing a strict `CodeReviewReport` Pydantic schema with exponential backoff retries on transient 503/429 API errors.
-4. **Automatic PR Comment Write-Back:**
-   - After a webhook-triggered review succeeds inside `_run_background_review`, `format_review_comment` renders the `CodeReviewReport` (summary, risk level, and structured findings) into GitHub-flavored Markdown and posts it to the PR via `post_pr_comment` (`POST /repos/{owner}/{repo}/issues/{pr_number}/comments`). If `GITHUB_TOKEN` is unset or still using the placeholder value, write-back cleanly logs and skips without failing.
+   - **Node 2 (`analyze_code_node`):** Evaluates diffs for logic bugs, security vulnerabilities, ML train/test data leakage, and async FastAPI bottlenecks—enforcing a strict `CodeReviewReport` Pydantic schema with exponential backoff retries on transient 503/429 API errors, and enriches findings with grounded diff snippets via `app/agent/diff_utils.py`.
+4. **Automatic Inline PR Review & Comment Write-Back:**
+   - After a webhook-triggered review succeeds inside `_run_background_review`, `format_review_comment` renders the summary and `build_inline_comments` maps line-level findings onto the PR diff. `post_pr_review` posts line-by-line review comments via `POST /repos/{owner}/{repo}/pulls/{pr_number}/reviews`, automatically falling back to `post_pr_comment` if no inline lines match or GitHub returns `422`. If `GITHUB_TOKEN` is unset or placeholder, write-back cleanly skips.
 
 ## Evaluation Benchmarks
 

@@ -86,5 +86,49 @@ async def post_pr_comment(owner: str, repo: str, pr_number: int, body: str) -> s
         return f"Posted comment to {owner}/{repo}#{pr_number}: {data.get('html_url', 'ok')}"
 
 
+@mcp.tool()
+async def post_pr_review(
+    owner: str,
+    repo: str,
+    pr_number: int,
+    summary_body: str,
+    inline_comments: list[dict] | None = None,
+) -> str:
+    """Post a GitHub Pull Request review with optional inline line-by-line comments."""
+    token = os.getenv("GITHUB_TOKEN")
+    if not token or token == "your_github_personal_access_token_here":
+        return "Skipped: GITHUB_TOKEN not configured."
+
+    if not inline_comments:
+        return await post_pr_comment(owner, repo, pr_number, summary_body)
+
+    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+    headers = _get_headers()
+    payload = {
+        "event": "COMMENT",
+        "body": summary_body,
+        "comments": inline_comments,
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.post(url, headers=headers, json=payload)
+        if response.status_code == 422:
+            fallback_msg = await post_pr_comment(owner, repo, pr_number, summary_body)
+            return f"Inline review fallback (422): {fallback_msg}"
+        if response.status_code == 404:
+            return f"Error: PR #{pr_number} not found in {owner}/{repo}."
+        if response.status_code in (401, 403):
+            return (
+                f"Error: GitHub API rejected review ({response.status_code}). "
+                "Check GITHUB_TOKEN permissions."
+            )
+        response.raise_for_status()
+        data = response.json()
+        return (
+            f"Posted PR review ({len(inline_comments)} inline) to {owner}/{repo}#{pr_number}: "
+            f"{data.get('html_url', 'ok')}"
+        )
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

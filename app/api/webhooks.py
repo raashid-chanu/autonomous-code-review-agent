@@ -1,47 +1,21 @@
-﻿from collections import OrderedDict
-import hashlib
+﻿import hashlib
 import hmac
 import logging
 import os
 import time
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
+from app.agent.diff_utils import build_inline_comments, parse_unified_diff
 from app.agent.graph import review_graph
 from app.agent.schemas import CodeReviewReport
-from app.mcp_server.github_mcp import post_pr_comment
+from app.api.store import (
+    clear_delivery_cache,
+    record_review_history,
+    register_delivery_if_new,
+)
+from app.mcp_server.github_mcp import post_pr_comment, post_pr_review
 
 logger = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/v1/webhooks", tags=["Webhooks"])
-
-_DELIVERY_TTL_SECONDS = 3600
-_MAX_DELIVERY_CACHE_SIZE = 1000
-_seen_deliveries: OrderedDict[str, float] = OrderedDict()
-
-
-def clear_delivery_cache() -> None:
-    """Clear the in-memory webhook delivery deduplication cache."""
-    _seen_deliveries.clear()
-
-
-def register_delivery_if_new(delivery_id: str | None) -> bool:
-    """Return True if delivery_id has not been processed within TTL, else False."""
-    if not delivery_id:
-        return True
-
-    now = time.monotonic()
-    expired = [
-        key for key, seen_at in _seen_deliveries.items()
-        if now - seen_at > _DELIVERY_TTL_SECONDS
-    ]
-    for key in expired:
-        _seen_deliveries.pop(key, None)
-
-    if delivery_id in _seen_deliveries:
-        return False
-
-    _seen_deliveries[delivery_id] = now
-    while len(_seen_deliveries) > _MAX_DELIVERY_CACHE_SIZE:
-        _seen_deliveries.popitem(last=False)
-    return True
 
 
 def format_review_comment(report: CodeReviewReport) -> str:
@@ -62,12 +36,17 @@ def format_review_comment(report: CodeReviewReport) -> str:
         return "\n".join(lines)
 
     for index, finding in enumerate(report.findings, start=1):
+        location = (
+            f"{finding.file_path}:{finding.line_number}"
+            if finding.line_number is not None
+            else finding.file_path
+        )
         lines.extend(
             [
                 "",
                 f"#### {index}. [{finding.severity.upper()}] {finding.title}",
                 f"- **Category:** `{finding.category}`",
-                f"- **File:** `{finding.file_path}`",
+                f"- **File:** `{location}`",
                 f"- **Explanation:** {finding.explanation}",
                 f"- **Suggested Fix:** {finding.suggested_fix}",
             ]
@@ -90,6 +69,7 @@ def verify_github_signature(payload_body: bytes, signature_header: str | None, s
 
 async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
     logger.info(f"[Webhook] Starting review for {owner}/{repo} PR #{pr_number}")
+    start = time.perf_counter()
     result = await review_graph.ainvoke(
         {
             "owner": owner,
@@ -100,6 +80,8 @@ async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
             "error": None,
         }
     )
+    latency_ms = int((time.perf_counter() - start) * 1000)
+
     if result.get("error") or not result.get("review_report"):
         logger.error(
             f"[Webhook] Review failed for {owner}/{repo}#{pr_number}: "
@@ -107,14 +89,42 @@ async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
         )
         return
 
-    report = result["review_report"]
+    report: CodeReviewReport = result["review_report"]
+    raw_diff = result.get("raw_diff", "")
+    parsed_diff = parse_unified_diff(raw_diff)
+
     logger.info(
         f"[Webhook] Completed {owner}/{repo}#{pr_number} | "
         f"risk={report.risk_level} | findings={len(report.findings)}"
     )
+
     comment_body = format_review_comment(report)
-    comment_result = await post_pr_comment(owner, repo, pr_number, comment_body)
+    inline_comments = build_inline_comments(report, raw_diff)
+    if inline_comments:
+        comment_result = await post_pr_review(owner, repo, pr_number, comment_body, inline_comments)
+    else:
+        comment_result = await post_pr_comment(owner, repo, pr_number, comment_body)
+
     logger.info(f"[Webhook] Comment write-back for {owner}/{repo}#{pr_number}: {comment_result}")
+
+    await record_review_history(
+        {
+            "owner": owner,
+            "repo": repo,
+            "pr_number": pr_number,
+            "latency_ms": latency_ms,
+            "source": "webhook",
+            "risk_level": report.risk_level,
+            "findings_count": len(report.findings),
+            "summary": report.summary,
+            "diff_stats": {
+                "files_changed": len(parsed_diff.files_changed),
+                "additions": parsed_diff.additions,
+                "deletions": parsed_diff.deletions,
+            },
+            "report": report.model_dump(),
+        }
+    )
 
 
 @router.post("/github")

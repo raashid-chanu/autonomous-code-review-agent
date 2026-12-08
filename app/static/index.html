@@ -236,7 +236,8 @@
 
     .status-note {
       color: var(--muted);
-      font-size: 0.88rem;
+      font-size: 0.86rem;
+      font-family: var(--mono);
     }
 
     .spinner {
@@ -325,6 +326,16 @@
       border: 1px solid rgba(56, 189, 248, 0.35);
     }
 
+    .stats-pill {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 3px 9px;
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+
     .pr-link {
       color: var(--text);
       font-family: var(--mono);
@@ -342,9 +353,17 @@
       color: #dbe3f8;
     }
 
+    .section-title {
+      margin: 0 0 12px;
+      font-size: 0.92rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
     .findings-title {
       margin: 22px 0 12px;
-      font-size: 1rem;
+      font-size: 0.92rem;
       color: var(--muted);
       text-transform: uppercase;
       letter-spacing: 0.05em;
@@ -380,6 +399,19 @@
       word-break: break-all;
     }
 
+    .snippet {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #070b16;
+      border: 1px solid #1e294b;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: #cbd5f5;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
     .finding-section {
       margin: 8px 0 0;
       font-size: 0.9rem;
@@ -398,6 +430,46 @@
       padding: 16px;
       color: #a7f3d0;
       font-size: 0.94rem;
+    }
+
+    .history-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+
+    .history-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .history-item {
+      width: 100%;
+      text-align: left;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .history-item:hover {
+      border-color: var(--accent);
+      background: var(--surface-2);
+    }
+
+    .history-empty {
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin: 0;
     }
 
     details {
@@ -491,6 +563,7 @@
           <span class="badge" id="risk-badge">LOW RISK</span>
           <a class="pr-link" id="pr-link" href="#" target="_blank" rel="noopener"></a>
           <span class="status-note" id="latency-text"></span>
+          <span class="stats-pill" id="diff-stats-pill" style="display: none;"></span>
         </div>
         <button type="button" class="btn-secondary" id="copy-md-btn">Copy Markdown</button>
       </div>
@@ -501,11 +574,21 @@
       <div id="findings-list"></div>
     </section>
 
+    <section class="card" id="history-card">
+      <div class="history-header">
+        <h2 class="section-title" style="margin: 0;">Recent Reviews</h2>
+        <button type="button" class="btn-secondary" id="refresh-history-btn">Refresh</button>
+      </div>
+      <div class="history-list" id="history-list">
+        <p class="history-empty">No recent reviews recorded yet. Run an analysis above to populate history.</p>
+      </div>
+    </section>
+
     <section class="card">
       <details>
-        <summary>Automatic GitHub Webhook Setup</summary>
+        <summary>Automatic GitHub Webhook & Inline Review Setup</summary>
         <p style="margin-top: 10px;">
-          To auto-review Pull Requests and post Markdown comments back to GitHub automatically, add a webhook in your GitHub repository settings pointing to
+          To auto-review Pull Requests with inline diff comments (and automatic summary fallback), add a webhook in your GitHub repository settings pointing to
           <code>https://autonomous-code-review-agent-one.vercel.app/api/v1/webhooks/github</code>
           with content type <code>application/json</code>, your <code>GITHUB_WEBHOOK_SECRET</code>, and the <strong>Pull requests</strong> event.
         </p>
@@ -529,10 +612,13 @@
     const riskBadge = document.getElementById("risk-badge");
     const prLink = document.getElementById("pr-link");
     const latencyText = document.getElementById("latency-text");
+    const diffStatsPill = document.getElementById("diff-stats-pill");
     const summaryText = document.getElementById("summary-text");
     const findingsHeading = document.getElementById("findings-heading");
     const findingsList = document.getElementById("findings-list");
     const copyMdBtn = document.getElementById("copy-md-btn");
+    const historyList = document.getElementById("history-list");
+    const refreshHistoryBtn = document.getElementById("refresh-history-btn");
 
     let lastReportData = null;
 
@@ -550,6 +636,69 @@
       } catch {
         healthDot.className = "dot err";
         healthText.textContent = "API Unavailable";
+      }
+    }
+
+    async function loadHistory() {
+      try {
+        const res = await fetch("/api/v1/reviews/history?limit=8");
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.items || [];
+        historyList.innerHTML = "";
+        if (!items.length) {
+          const empty = document.createElement("p");
+          empty.className = "history-empty";
+          empty.textContent = "No recent reviews recorded yet. Run an analysis above to populate history.";
+          historyList.appendChild(empty);
+          return;
+        }
+        items.forEach((item) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "history-item";
+
+          const left = document.createElement("div");
+          left.className = "meta-row";
+
+          const badge = document.createElement("span");
+          const risk = (item.risk_level || "low").toLowerCase();
+          badge.className = `badge risk-${risk}`;
+          badge.textContent = risk;
+
+          const label = document.createElement("span");
+          label.style.fontFamily = "var(--mono)";
+          label.style.fontSize = "0.88rem";
+          label.textContent = `${item.owner}/${item.repo}#${item.pr_number}`;
+
+          const src = document.createElement("span");
+          src.className = "stats-pill";
+          src.textContent = (item.source || "api").toUpperCase();
+
+          left.append(badge, label, src);
+
+          const right = document.createElement("span");
+          right.className = "status-note";
+          right.textContent = `${item.findings_count ?? 0} findings · ${item.latency_ms ?? 0} ms`;
+
+          btn.append(left, right);
+          btn.addEventListener("click", () => {
+            if (item.report) {
+              renderReport({
+                owner: item.owner,
+                repo: item.repo,
+                pr_number: item.pr_number,
+                latency_ms: item.latency_ms,
+                diff_stats: item.diff_stats || null,
+                report: item.report,
+              });
+              resultsCard.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          });
+          historyList.appendChild(btn);
+        });
+      } catch {
+        // Keep current history view intact on transient network failure
       }
     }
 
@@ -590,11 +739,12 @@
         return lines.join("\n");
       }
       report.findings.forEach((f, idx) => {
+        const loc = f.line_number ? `${f.file_path}:${f.line_number}` : f.file_path;
         lines.push(
           "",
           `#### ${idx + 1}. [${f.severity.toUpperCase()}] ${f.title}`,
           `- **Category:** \`${f.category}\``,
-          `- **File:** \`${f.file_path}\``,
+          `- **File:** \`${loc}\``,
           `- **Explanation:** ${f.explanation}`,
           `- **Suggested Fix:** ${f.suggested_fix}`
         );
@@ -604,7 +754,7 @@
 
     function renderReport(data) {
       lastReportData = data;
-      const { owner, repo, pr_number, latency_ms, report } = data;
+      const { owner, repo, pr_number, latency_ms, diff_stats, report } = data;
       const risk = (report.risk_level || "low").toLowerCase();
 
       riskBadge.className = `badge risk-${risk}`;
@@ -613,6 +763,14 @@
       prLink.href = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pull/${pr_number}`;
       prLink.textContent = `${owner}/${repo}#${pr_number}`;
       latencyText.textContent = `${latency_ms} ms`;
+
+      if (diff_stats && (diff_stats.files_changed || diff_stats.additions || diff_stats.deletions)) {
+        diffStatsPill.style.display = "inline-block";
+        diffStatsPill.textContent = `${diff_stats.files_changed} files · +${diff_stats.additions} / -${diff_stats.deletions}`;
+      } else {
+        diffStatsPill.style.display = "none";
+      }
+
       summaryText.textContent = report.summary;
 
       findingsList.innerHTML = "";
@@ -647,7 +805,16 @@
 
           const file = document.createElement("div");
           file.className = "file-path";
-          file.textContent = f.file_path;
+          file.textContent = f.line_number ? `${f.file_path}:${f.line_number}` : f.file_path;
+
+          item.append(top, file);
+
+          if (f.code_snippet) {
+            const pre = document.createElement("pre");
+            pre.className = "snippet";
+            pre.textContent = f.code_snippet;
+            item.appendChild(pre);
+          }
 
           const exp = document.createElement("p");
           exp.className = "finding-section";
@@ -661,7 +828,7 @@
           fixLabel.textContent = "Suggested Fix: ";
           fix.append(fixLabel, document.createTextNode(f.suggested_fix));
 
-          item.append(top, file, exp, fix);
+          item.append(exp, fix);
           findingsList.appendChild(item);
         });
       }
@@ -679,6 +846,8 @@
         copyMdBtn.textContent = "Copy failed";
       }
     });
+
+    refreshHistoryBtn.addEventListener("click", loadHistory);
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -710,6 +879,7 @@
           throw new Error(payload.detail || `Request failed with status ${res.status}`);
         }
         renderReport(payload);
+        loadHistory();
         timerNote.textContent = "";
       } catch (err) {
         errorBox.textContent = err.message || "Unexpected error analyzing Pull Request.";
@@ -724,6 +894,7 @@
     });
 
     checkHealth();
+    loadHistory();
   </script>
 </body>
 </html>

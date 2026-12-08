@@ -1,8 +1,10 @@
 ﻿import time
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from app.agent.diff_utils import parse_unified_diff
 from app.agent.graph import review_graph
 from app.agent.schemas import CodeReviewReport
+from app.api.store import check_rate_limit, get_review_history, record_review_history
 
 router = APIRouter(prefix="/api/v1/reviews", tags=["Reviews"])
 
@@ -13,17 +15,49 @@ class ReviewRequest(BaseModel):
     pr_number: int = Field(..., ge=1, examples=[1])
 
 
+class DiffStats(BaseModel):
+    files_changed: int = 0
+    additions: int = 0
+    deletions: int = 0
+
+
 class ReviewResponse(BaseModel):
     owner: str
     repo: str
     pr_number: int
     latency_ms: int
     report: CodeReviewReport
+    diff_stats: DiffStats | None = None
+
+
+def _extract_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+@router.get("/history")
+async def list_review_history(limit: int = Query(default=10, ge=1, le=25)) -> dict[str, list[dict]]:
+    """Return recent PR code review summaries."""
+    items = await get_review_history(limit=limit)
+    return {"items": items}
 
 
 @router.post("/analyze", response_model=ReviewResponse)
-async def analyze_pull_request(payload: ReviewRequest) -> ReviewResponse:
+async def analyze_pull_request(payload: ReviewRequest, request: Request) -> ReviewResponse:
     """Trigger an on-demand AI code review for a GitHub Pull Request."""
+    client_ip = _extract_client_ip(request)
+    allowed, retry_after = check_rate_limit(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Try again in {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     start = time.perf_counter()
     result = await review_graph.ainvoke(
         {
@@ -43,10 +77,34 @@ async def analyze_pull_request(payload: ReviewRequest) -> ReviewResponse:
             detail=result.get("error") or "Agent failed to generate a review report.",
         )
 
+    report: CodeReviewReport = result["review_report"]
+    parsed_diff = parse_unified_diff(result.get("raw_diff", ""))
+    diff_stats = DiffStats(
+        files_changed=len(parsed_diff.files_changed),
+        additions=parsed_diff.additions,
+        deletions=parsed_diff.deletions,
+    )
+
+    await record_review_history(
+        {
+            "owner": payload.owner,
+            "repo": payload.repo,
+            "pr_number": payload.pr_number,
+            "latency_ms": latency_ms,
+            "source": "api",
+            "risk_level": report.risk_level,
+            "findings_count": len(report.findings),
+            "summary": report.summary,
+            "diff_stats": diff_stats.model_dump(),
+            "report": report.model_dump(),
+        }
+    )
+
     return ReviewResponse(
         owner=payload.owner,
         repo=payload.repo,
         pr_number=payload.pr_number,
         latency_ms=latency_ms,
-        report=result["review_report"],
+        report=report,
+        diff_stats=diff_stats,
     )
