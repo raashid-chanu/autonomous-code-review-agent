@@ -1,0 +1,77 @@
+﻿import hashlib
+import hmac
+import logging
+import os
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
+from app.agent.graph import review_graph
+
+logger = logging.getLogger("uvicorn.error")
+router = APIRouter(prefix="/api/v1/webhooks", tags=["Webhooks"])
+
+
+def verify_github_signature(payload_body: bytes, signature_header: str | None, secret: str) -> bool:
+    """Verify GitHub HMAC-SHA256 webhook signature in constant time."""
+    if not signature_header or not signature_header.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(
+        secret.encode("utf-8"),
+        payload_body,
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature_header)
+
+
+async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
+    logger.info(f"[Webhook] Starting review for {owner}/{repo} PR #{pr_number}")
+    result = await review_graph.ainvoke(
+        {
+            "owner": owner,
+            "repo": repo,
+            "pr_number": pr_number,
+            "raw_diff": "",
+            "review_report": None,
+            "error": None,
+        }
+    )
+    if result.get("error"):
+        logger.error(f"[Webhook] Review failed for {owner}/{repo}#{pr_number}: {result['error']}")
+    else:
+        report = result["review_report"]
+        logger.info(
+            f"[Webhook] Completed {owner}/{repo}#{pr_number} | "
+            f"risk={report.risk_level} | findings={len(report.findings)}"
+        )
+
+
+@router.post("/github")
+async def github_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_github_event: str | None = Header(default=None),
+    x_hub_signature_256: str | None = Header(default=None),
+) -> dict[str, str]:
+    """Receive signed GitHub Pull Request webhooks and queue reviews."""
+    body = await request.body()
+    secret = os.getenv("GITHUB_WEBHOOK_SECRET", "")
+
+    if not secret or secret == "your_webhook_secret_here":
+        raise HTTPException(status_code=500, detail="GITHUB_WEBHOOK_SECRET is not configured.")
+
+    if not verify_github_signature(body, x_hub_signature_256, secret):
+        raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature.")
+
+    if x_github_event != "pull_request":
+        return {"status": "ignored", "reason": f"Unsupported event: {x_github_event}"}
+
+    payload = await request.json()
+    action = payload.get("action")
+    if action not in {"opened", "synchronize", "reopened"}:
+        return {"status": "ignored", "reason": f"Ignored PR action: {action}"}
+
+    repo_info = payload["repository"]
+    owner = repo_info["owner"]["login"]
+    repo = repo_info["name"]
+    pr_number = payload["pull_request"]["number"]
+
+    background_tasks.add_task(_run_background_review, owner, repo, pr_number)
+    return {"status": "queued", "pr": f"{owner}/{repo}#{pr_number}"}
