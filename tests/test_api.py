@@ -33,6 +33,12 @@ def _sample_report() -> CodeReviewReport:
     )
 
 
+def test_root_redirects_to_docs() -> None:
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"] == "/docs"
+
+
 def test_health_check() -> None:
     response = client.get("/health")
     assert response.status_code == 200
