@@ -4,7 +4,11 @@ import logging
 import os
 import time
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
-from app.agent.diff_utils import build_inline_comments, parse_unified_diff
+from app.agent.diff_utils import (
+    build_inline_comments,
+    compute_pipeline_action,
+    prepare_diff_for_review,
+)
 from app.agent.graph import review_graph
 from app.agent.schemas import CodeReviewReport
 from app.api.store import (
@@ -20,10 +24,11 @@ router = APIRouter(prefix="/api/v1/webhooks", tags=["Webhooks"])
 
 def format_review_comment(report: CodeReviewReport) -> str:
     """Format a validated CodeReviewReport into GitHub-flavored Markdown."""
+    action = compute_pipeline_action(report)
     lines = [
         "## Autonomous Code Review",
         "",
-        f"**Risk Level:** `{report.risk_level.upper()}`",
+        f"**Pipeline Action:** `{action.upper()}` | **Risk Level:** `{report.risk_level.upper()}`",
         "",
         "### Summary",
         report.summary,
@@ -90,22 +95,27 @@ async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
         return
 
     report: CodeReviewReport = result["review_report"]
+    action = compute_pipeline_action(report)
     raw_diff = result.get("raw_diff", "")
-    parsed_diff = parse_unified_diff(raw_diff)
+    _, parsed_diff = prepare_diff_for_review(raw_diff)
 
     logger.info(
         f"[Webhook] Completed {owner}/{repo}#{pr_number} | "
-        f"risk={report.risk_level} | findings={len(report.findings)}"
+        f"action={action} | risk={report.risk_level} | findings={len(report.findings)}"
     )
 
-    comment_body = format_review_comment(report)
-    inline_comments = build_inline_comments(report, raw_diff)
-    if inline_comments:
-        comment_result = await post_pr_review(owner, repo, pr_number, comment_body, inline_comments)
+    quiet_on_pass = os.getenv("WEBHOOK_QUIET_ON_PASS", "false").lower() == "true"
+    if action == "pass" and quiet_on_pass:
+        logger.info(f"[Webhook] Silent pass for {owner}/{repo}#{pr_number} (WEBHOOK_QUIET_ON_PASS=true)")
     else:
-        comment_result = await post_pr_comment(owner, repo, pr_number, comment_body)
+        comment_body = format_review_comment(report)
+        inline_comments = build_inline_comments(report, raw_diff)
+        if inline_comments:
+            comment_result = await post_pr_review(owner, repo, pr_number, comment_body, inline_comments)
+        else:
+            comment_result = await post_pr_comment(owner, repo, pr_number, comment_body)
 
-    logger.info(f"[Webhook] Comment write-back for {owner}/{repo}#{pr_number}: {comment_result}")
+        logger.info(f"[Webhook] Comment write-back for {owner}/{repo}#{pr_number}: {comment_result}")
 
     await record_review_history(
         {
@@ -114,6 +124,7 @@ async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
             "pr_number": pr_number,
             "latency_ms": latency_ms,
             "source": "webhook",
+            "pipeline_action": action,
             "risk_level": report.risk_level,
             "findings_count": len(report.findings),
             "summary": report.summary,
@@ -121,6 +132,9 @@ async def _run_background_review(owner: str, repo: str, pr_number: int) -> None:
                 "files_changed": len(parsed_diff.files_changed),
                 "additions": parsed_diff.additions,
                 "deletions": parsed_diff.deletions,
+                "renamed_files": len(parsed_diff.renamed_files),
+                "skipped_generated_files": len(parsed_diff.skipped_generated_files),
+                "truncated": parsed_diff.truncated,
             },
             "report": report.model_dump(),
         }

@@ -18,22 +18,24 @@ An event-driven, production-grade AI Pull Request review service specialized for
    - Built using the official MCP v2 SDK (`MCPServer`), decoupling GitHub API integration (`get_pr_diff`, `get_file_content`, `post_pr_comment`, `post_pr_review`) from the reasoning agent.
 3. **Async State-Machine Workflow (app/agent/):**
    - **Node 1 (`fetch_diff_node`):** Fetches unified PR diffs via MCP and short-circuits cleanly on invalid PRs or rate limits.
-   - **Node 2 (`analyze_code_node`):** Evaluates diffs for logic bugs, security vulnerabilities, ML train/test data leakage, and async FastAPI bottlenecks—enforcing a strict `CodeReviewReport` Pydantic schema with exponential backoff retries on transient 503/429 API errors, and enriches findings with grounded diff snippets via `app/agent/diff_utils.py`.
-4. **Automatic Inline PR Review & Comment Write-Back:**
+   - **Node 2 (`analyze_code_node`):** Pre-filters pure file renames, lockfiles, and generated code (`prepare_diff_for_review`), short-circuiting noise PRs in 0 ms. For reviewable diffs, evaluates up to 25,000 budgeted characters with `gemini-3.5-flash-lite` (suppressing dummy test-fixture secrets), enforces `CodeReviewReport` Pydantic validation with exponential backoff retries on transient errors, and attaches grounded diff snippets (`app/agent/diff_utils.py`).
+4. **Severity-Driven Pipeline Gating & PR Write-Back:**
+   - `compute_pipeline_action` maps findings deterministically to `block` (`critical`/`high`), `warn` (`medium`/`low`), or `pass` (`0` findings). Set `WEBHOOK_QUIET_ON_PASS=true` to stay silent on clean PRs instead of commenting.
    - After a webhook-triggered review succeeds inside `_run_background_review`, `format_review_comment` renders the summary and `build_inline_comments` maps line-level findings onto the PR diff. `post_pr_review` posts line-by-line review comments via `POST /repos/{owner}/{repo}/pulls/{pr_number}/reviews`, automatically falling back to `post_pr_comment` if no inline lines match or GitHub returns `422`. If `GITHUB_TOKEN` is unset or placeholder, write-back cleanly skips.
 
 ## Evaluation Benchmarks
 
-Evaluated against a 6-case golden PR dataset (evals/dataset.json) covering SQL injection, ML data leakage, blocking async I/O, hardcoded secrets, and clean baseline PRs:
+Evaluated against a **10-case golden + adversarial PR dataset** (`evals/dataset.json`) covering SQL injection, ML data leakage, blocking async I/O, hardcoded secrets, clean baseline PRs, plus adversarial edge cases (pure renamed files, generated protobuf code, dummy secrets inside `tests/fixtures/`, and a >25 KB noisy lockfile diff hiding a real SQL injection bug):
 
 | Metric | Result |
 | :--- | :--- |
-| **Precision** | **100.00%** (4 TP, 0 FP) |
-| **Recall** | **100.00%** (4 TP, 0 FN) |
+| **Precision** | **100.00%** (5 TP, 0 FP) |
+| **Recall** | **100.00%** (5 TP, 0 FN) |
 | **F1 Score** | **100.00%** |
-| **False Positive Rate** | **0.00%** (2 TN, 0 FP) |
-| **Category Classification Accuracy** | **4 / 4** (security, ml_data_leakage, performance) |
-| **Average End-to-End Latency** | **6,780 ms** (including automatic retry recovery) |
+| **False Positive Rate** | **0.00%** (5 TN, 0 FP) |
+| **Category Classification Accuracy** | **5 / 5** (`security`, `ml_data_leakage`, `performance`) |
+| **Adversarial Short-Circuit (Renames & Generated)** | **0 ms** (zero LLM calls, 0 FP) |
+| **Pipeline Gate Routing** | **BLOCK** on critical/high, **WARN** on medium/low, **PASS** on clean |
 
 ## Local Setup & Running
 

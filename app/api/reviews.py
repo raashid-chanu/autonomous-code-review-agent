@@ -1,7 +1,8 @@
 ﻿import time
+from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from app.agent.diff_utils import parse_unified_diff
+from app.agent.diff_utils import compute_pipeline_action, prepare_diff_for_review
 from app.agent.graph import review_graph
 from app.agent.schemas import CodeReviewReport
 from app.api.store import check_rate_limit, get_review_history, record_review_history
@@ -19,6 +20,9 @@ class DiffStats(BaseModel):
     files_changed: int = 0
     additions: int = 0
     deletions: int = 0
+    renamed_files: int = 0
+    skipped_generated_files: int = 0
+    truncated: bool = False
 
 
 class ReviewResponse(BaseModel):
@@ -26,6 +30,7 @@ class ReviewResponse(BaseModel):
     repo: str
     pr_number: int
     latency_ms: int
+    pipeline_action: Literal["block", "warn", "pass"] = "pass"
     report: CodeReviewReport
     diff_stats: DiffStats | None = None
 
@@ -78,11 +83,15 @@ async def analyze_pull_request(payload: ReviewRequest, request: Request) -> Revi
         )
 
     report: CodeReviewReport = result["review_report"]
-    parsed_diff = parse_unified_diff(result.get("raw_diff", ""))
+    pipeline_action = compute_pipeline_action(report)
+    _, parsed_diff = prepare_diff_for_review(result.get("raw_diff", ""))
     diff_stats = DiffStats(
         files_changed=len(parsed_diff.files_changed),
         additions=parsed_diff.additions,
         deletions=parsed_diff.deletions,
+        renamed_files=len(parsed_diff.renamed_files),
+        skipped_generated_files=len(parsed_diff.skipped_generated_files),
+        truncated=parsed_diff.truncated,
     )
 
     await record_review_history(
@@ -92,6 +101,7 @@ async def analyze_pull_request(payload: ReviewRequest, request: Request) -> Revi
             "pr_number": payload.pr_number,
             "latency_ms": latency_ms,
             "source": "api",
+            "pipeline_action": pipeline_action,
             "risk_level": report.risk_level,
             "findings_count": len(report.findings),
             "summary": report.summary,
@@ -105,6 +115,7 @@ async def analyze_pull_request(payload: ReviewRequest, request: Request) -> Revi
         repo=payload.repo,
         pr_number=payload.pr_number,
         latency_ms=latency_ms,
+        pipeline_action=pipeline_action,
         report=report,
         diff_stats=diff_stats,
     )

@@ -560,6 +560,7 @@
     <section class="card results" id="results-card">
       <div class="report-header">
         <div class="meta-row">
+          <span class="badge" id="action-badge">PASS</span>
           <span class="badge" id="risk-badge">LOW RISK</span>
           <a class="pr-link" id="pr-link" href="#" target="_blank" rel="noopener"></a>
           <span class="status-note" id="latency-text"></span>
@@ -609,6 +610,7 @@
     const timerNote = document.getElementById("timer-note");
     const errorBox = document.getElementById("error-box");
     const resultsCard = document.getElementById("results-card");
+    const actionBadge = document.getElementById("action-badge");
     const riskBadge = document.getElementById("risk-badge");
     const prLink = document.getElementById("pr-link");
     const latencyText = document.getElementById("latency-text");
@@ -689,6 +691,7 @@
                 repo: item.repo,
                 pr_number: item.pr_number,
                 latency_ms: item.latency_ms,
+                pipeline_action: item.pipeline_action || "pass",
                 diff_stats: item.diff_stats || null,
                 report: item.report,
               });
@@ -754,8 +757,13 @@
 
     function renderReport(data) {
       lastReportData = data;
-      const { owner, repo, pr_number, latency_ms, diff_stats, report } = data;
+      const { owner, repo, pr_number, latency_ms, pipeline_action, diff_stats, report } = data;
       const risk = (report.risk_level || "low").toLowerCase();
+      const action = (pipeline_action || (report.findings.length ? "warn" : "pass")).toLowerCase();
+      const actionClass = action === "block" ? "risk-high" : action === "warn" ? "risk-medium" : "risk-low";
+
+      actionBadge.className = `badge ${actionClass}`;
+      actionBadge.textContent = `GATE: ${action.toUpperCase()}`;
 
       riskBadge.className = `badge risk-${risk}`;
       riskBadge.textContent = `${risk.toUpperCase()} RISK`;
@@ -764,9 +772,13 @@
       prLink.textContent = `${owner}/${repo}#${pr_number}`;
       latencyText.textContent = `${latency_ms} ms`;
 
-      if (diff_stats && (diff_stats.files_changed || diff_stats.additions || diff_stats.deletions)) {
+      if (diff_stats && (diff_stats.files_changed || diff_stats.additions || diff_stats.deletions || diff_stats.skipped_generated_files || diff_stats.renamed_files)) {
+        const parts = [`${diff_stats.files_changed} files`, `+${diff_stats.additions} / -${diff_stats.deletions}`];
+        if (diff_stats.renamed_files) parts.push(`${diff_stats.renamed_files} renamed`);
+        if (diff_stats.skipped_generated_files) parts.push(`${diff_stats.skipped_generated_files} generated skipped`);
+        if (diff_stats.truncated) parts.push("budgeted");
         diffStatsPill.style.display = "inline-block";
-        diffStatsPill.textContent = `${diff_stats.files_changed} files · +${diff_stats.additions} / -${diff_stats.deletions}`;
+        diffStatsPill.textContent = parts.join(" · ");
       } else {
         diffStatsPill.style.display = "none";
       }
