@@ -65,6 +65,16 @@ def compute_pipeline_action(report: CodeReviewReport) -> Literal["block", "warn"
     return "pass"
 
 
+def derive_rule_id(category: str, title: str, existing_rule_id: str | None = None) -> str:
+    """Return a clean, stable rule_id slug for clustering finding dismissals."""
+    if existing_rule_id:
+        cleaned = re.sub(r"[^a-z0-9._-]+", "_", existing_rule_id.strip().lower()).strip("._-")
+        if cleaned:
+            return cleaned
+    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
+    return f"{category}.{slug or 'finding'}"
+
+
 def _is_generated_or_lockfile(file_path: str, section_text: str) -> bool:
     lowered_path = file_path.lower()
     name = PurePosixPath(lowered_path).name
@@ -272,9 +282,10 @@ def extract_code_snippet(
 
 
 def enrich_report_with_diff(report: CodeReviewReport, raw_diff: str) -> ParsedDiff:
-    """Attach verified code snippets and sanitize invalid line numbers on findings."""
+    """Attach verified code snippets, canonical rule_id, and sanitize invalid line numbers."""
     parsed = parse_unified_diff(raw_diff)
     for finding in report.findings:
+        finding.rule_id = derive_rule_id(finding.category, finding.title, finding.rule_id)
         file_map = parsed.file_lines.get(finding.file_path)
         if finding.line_number is not None and (not file_map or finding.line_number not in file_map):
             finding.line_number = None

@@ -472,6 +472,100 @@
       margin: 0;
     }
 
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .metric-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .metric-label {
+      font-size: 0.74rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+
+    .metric-value {
+      font-size: 1.25rem;
+      font-weight: 700;
+      font-family: var(--mono);
+    }
+
+    .metric-sub {
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .feedback-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .feedback-select {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 8px;
+      font-size: 0.8rem;
+      font-family: var(--sans);
+    }
+
+    .btn-fb {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 11px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-fb:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
+
+    .btn-fb.active-accept {
+      background: var(--green-bg);
+      border-color: var(--green);
+      color: #6ee7b7;
+    }
+
+    .btn-fb.active-dismiss {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: #fcd34d;
+    }
+
+    .rule-cluster {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+    }
+
     details {
       color: var(--muted);
       font-size: 0.88rem;
@@ -575,6 +669,33 @@
       <div id="findings-list"></div>
     </section>
 
+    <section class="card" id="metrics-card">
+      <div class="history-header">
+        <h2 class="section-title" style="margin: 0;">Calibration & Dismissal Telemetry</h2>
+        <button type="button" class="btn-secondary" id="refresh-metrics-btn">Refresh</button>
+      </div>
+      <div class="metrics-grid" id="metrics-grid">
+        <div class="metric-box">
+          <div class="metric-label">Medium / Low Dismissal Rate</div>
+          <div class="metric-value" id="med-low-rate">0.0%</div>
+          <div class="metric-sub" id="med-low-sub">0 of 0 reviewed</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Overall Dismissal Rate</div>
+          <div class="metric-value" id="overall-rate">0.0%</div>
+          <div class="metric-sub" id="overall-sub">0 of 0 findings reviewed</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Critical / High Dismissed</div>
+          <div class="metric-value" id="crit-high-rate">0.0%</div>
+          <div class="metric-sub" id="crit-high-sub">0 of 0 reviewed</div>
+        </div>
+      </div>
+      <div class="history-list" id="rule-clusters-list">
+        <p class="history-empty">Accept or dismiss findings above to track rule-level dismissal clusters.</p>
+      </div>
+    </section>
+
     <section class="card" id="history-card">
       <div class="history-header">
         <h2 class="section-title" style="margin: 0;">Recent Reviews</h2>
@@ -621,6 +742,14 @@
     const copyMdBtn = document.getElementById("copy-md-btn");
     const historyList = document.getElementById("history-list");
     const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+    const refreshMetricsBtn = document.getElementById("refresh-metrics-btn");
+    const medLowRateEl = document.getElementById("med-low-rate");
+    const medLowSubEl = document.getElementById("med-low-sub");
+    const overallRateEl = document.getElementById("overall-rate");
+    const overallSubEl = document.getElementById("overall-sub");
+    const critHighRateEl = document.getElementById("crit-high-rate");
+    const critHighSubEl = document.getElementById("crit-high-sub");
+    const ruleClustersList = document.getElementById("rule-clusters-list");
 
     let lastReportData = null;
 
@@ -638,6 +767,103 @@
       } catch {
         healthDot.className = "dot err";
         healthText.textContent = "API Unavailable";
+      }
+    }
+
+    function renderMetrics(m) {
+      if (!m) return;
+      const pct = (val) => `${(Number(val || 0) * 100).toFixed(1)}%`;
+
+      medLowRateEl.textContent = pct(m.medium_low_dismissal_rate);
+      medLowSubEl.textContent = `${m.medium_low_dismissed || 0} of ${m.medium_low_total || 0} reviewed`;
+
+      overallRateEl.textContent = pct(m.overall_dismissal_rate);
+      overallSubEl.textContent = `${m.dismissed_count || 0} of ${m.total_feedback || 0} findings reviewed`;
+
+      const sev = m.by_severity || {};
+      const chTotal = (sev.critical?.total || 0) + (sev.high?.total || 0);
+      const chDismissed = (sev.critical?.dismissed || 0) + (sev.high?.dismissed || 0);
+      const chRate = chTotal ? chDismissed / chTotal : 0;
+      critHighRateEl.textContent = pct(chRate);
+      critHighSubEl.textContent = `${chDismissed} of ${chTotal} reviewed`;
+
+      const clusters = m.clustered_rules || [];
+      ruleClustersList.innerHTML = "";
+      if (!clusters.length) {
+        const empty = document.createElement("p");
+        empty.className = "history-empty";
+        empty.textContent = "Accept or dismiss findings above to track rule-level dismissal clusters.";
+        ruleClustersList.appendChild(empty);
+        return;
+      }
+
+      clusters.forEach((c) => {
+        const row = document.createElement("div");
+        row.className = "rule-cluster";
+
+        const left = document.createElement("div");
+        left.className = "meta-row";
+
+        const ruleTag = document.createElement("code");
+        ruleTag.textContent = c.rule_id;
+        left.appendChild(ruleTag);
+
+        if (c.needs_context_flag) {
+          const warn = document.createElement("span");
+          warn.className = "badge risk-medium";
+          warn.textContent = "NEEDS CONTEXT";
+          left.appendChild(warn);
+        }
+
+        const right = document.createElement("span");
+        right.className = "status-note";
+        right.textContent = `${c.dismissed}/${c.total} dismissed (${pct(c.dismissal_rate)})`;
+
+        row.append(left, right);
+        ruleClustersList.appendChild(row);
+      });
+    }
+
+    async function loadMetrics() {
+      try {
+        const res = await fetch("/api/v1/reviews/metrics");
+        if (!res.ok) return;
+        renderMetrics(await res.json());
+      } catch {
+        // Keep current metrics view intact
+      }
+    }
+
+    async function submitFeedback(finding, status, reason, acceptBtn, dismissBtn, statusLabel) {
+      acceptBtn.disabled = true;
+      dismissBtn.disabled = true;
+      try {
+        const res = await fetch("/api/v1/reviews/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            owner: lastReportData.owner,
+            repo: lastReportData.repo,
+            pr_number: lastReportData.pr_number,
+            severity: finding.severity,
+            category: finding.category,
+            title: finding.title,
+            rule_id: finding.rule_id || null,
+            status,
+            reason: status === "dismissed" ? reason : null,
+          }),
+        });
+        if (!res.ok) throw new Error("Feedback failed");
+        const data = await res.json();
+        acceptBtn.className = status === "accepted" ? "btn-fb active-accept" : "btn-fb";
+        dismissBtn.className = status === "dismissed" ? "btn-fb active-dismiss" : "btn-fb";
+        statusLabel.textContent = status === "accepted" ? "Recorded: Accepted" : `Recorded: Dismissed (${reason})`;
+        if (data.metrics) renderMetrics(data.metrics);
+      } catch {
+        statusLabel.textContent = "Failed to save feedback";
+      } finally {
+        acceptBtn.disabled = false;
+        dismissBtn.disabled = false;
       }
     }
 
@@ -813,7 +1039,14 @@
           title.className = "finding-title";
           title.textContent = f.title;
 
-          top.append(sev, cat, title);
+          top.append(sev, cat);
+          if (f.rule_id) {
+            const rulePill = document.createElement("span");
+            rulePill.className = "stats-pill";
+            rulePill.textContent = f.rule_id;
+            top.appendChild(rulePill);
+          }
+          top.appendChild(title);
 
           const file = document.createElement("div");
           file.className = "file-path";
@@ -840,7 +1073,45 @@
           fixLabel.textContent = "Suggested Fix: ";
           fix.append(fixLabel, document.createTextNode(f.suggested_fix));
 
-          item.append(exp, fix);
+          const fbBar = document.createElement("div");
+          fbBar.className = "feedback-bar";
+
+          const acceptBtn = document.createElement("button");
+          acceptBtn.type = "button";
+          acceptBtn.className = "btn-fb";
+          acceptBtn.textContent = "Accept";
+
+          const reasonSelect = document.createElement("select");
+          reasonSelect.className = "feedback-select";
+          [
+            ["needs_context", "Reason: Needs context"],
+            ["false_positive", "Reason: False positive"],
+            ["intentional", "Reason: Intentional"],
+            ["other", "Reason: Other"],
+          ].forEach(([val, labelText]) => {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = labelText;
+            reasonSelect.appendChild(opt);
+          });
+
+          const dismissBtn = document.createElement("button");
+          dismissBtn.type = "button";
+          dismissBtn.className = "btn-fb";
+          dismissBtn.textContent = "Dismiss";
+
+          const fbStatus = document.createElement("span");
+          fbStatus.className = "status-note";
+
+          acceptBtn.addEventListener("click", () => {
+            submitFeedback(f, "accepted", null, acceptBtn, dismissBtn, fbStatus);
+          });
+          dismissBtn.addEventListener("click", () => {
+            submitFeedback(f, "dismissed", reasonSelect.value, acceptBtn, dismissBtn, fbStatus);
+          });
+
+          fbBar.append(acceptBtn, reasonSelect, dismissBtn, fbStatus);
+          item.append(exp, fix, fbBar);
           findingsList.appendChild(item);
         });
       }
@@ -860,6 +1131,7 @@
     });
 
     refreshHistoryBtn.addEventListener("click", loadHistory);
+    refreshMetricsBtn.addEventListener("click", loadMetrics);
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -907,6 +1179,7 @@
 
     checkHealth();
     loadHistory();
+    loadMetrics();
   </script>
 </body>
 </html>

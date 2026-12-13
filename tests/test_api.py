@@ -8,13 +8,14 @@ import pytest
 from app.agent.diff_utils import (
     build_inline_comments,
     compute_pipeline_action,
+    derive_rule_id,
     enrich_report_with_diff,
     parse_unified_diff,
     prepare_diff_for_review,
 )
 from app.agent.nodes import analyze_code_node
 from app.agent.schemas import CodeFinding, CodeReviewReport
-from app.api.store import clear_rate_limits, clear_review_history
+from app.api.store import clear_finding_feedback, clear_rate_limits, clear_review_history
 from app.api.webhooks import clear_delivery_cache, format_review_comment
 from app.main import app
 from app.mcp_server.github_mcp import post_pr_comment, post_pr_review
@@ -27,6 +28,7 @@ def _reset_stores() -> None:
     clear_delivery_cache()
     clear_rate_limits()
     clear_review_history()
+    clear_finding_feedback()
 
 
 def _sign_payload(body: bytes, secret: str) -> str:
@@ -762,3 +764,104 @@ def test_webhook_quiet_on_pass_stays_silent(monkeypatch) -> None:
     assert resp.status_code == 200
     mock_ainvoke.assert_awaited_once()
     mock_post_comment.assert_not_awaited()
+
+
+def test_finding_feedback_and_calibration_metrics(monkeypatch) -> None:
+    rule_slug = derive_rule_id("performance", "Blocking sync HTTP call")
+    assert rule_slug == "performance.blocking_sync_http_call"
+
+    # Verify /analyze assigns deterministic rule_id on findings
+    mock_ainvoke = AsyncMock(
+        return_value={
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 7,
+            "raw_diff": "",
+            "review_report": _sample_report(),
+            "error": None,
+        }
+    )
+    monkeypatch.setattr("app.api.reviews.review_graph.ainvoke", mock_ainvoke)
+    analyze_resp = client.post(
+        "/api/v1/reviews/analyze",
+        json={"owner": "acme", "repo": "api", "pr_number": 7},
+    )
+    assert analyze_resp.status_code == 200
+    assert (
+        analyze_resp.json()["report"]["findings"][0]["rule_id"]
+        == "security.unsanitized_sql_string_interpolation"
+    )
+
+    events = [
+        {
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 7,
+            "severity": "critical",
+            "category": "security",
+            "title": "Unsanitized SQL string interpolation",
+            "status": "accepted",
+        },
+        {
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 8,
+            "severity": "medium",
+            "category": "performance",
+            "title": "Blocking sync HTTP call",
+            "status": "dismissed",
+            "reason": "needs_context",
+        },
+        {
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 9,
+            "severity": "low",
+            "category": "performance",
+            "title": "Blocking sync HTTP call",
+            "status": "dismissed",
+            "reason": "needs_context",
+        },
+        {
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 10,
+            "severity": "low",
+            "category": "style",
+            "title": "Unused helper",
+            "status": "accepted",
+        },
+        {
+            "owner": "acme",
+            "repo": "api",
+            "pr_number": 11,
+            "severity": "medium",
+            "category": "bug",
+            "title": "Missing null guard",
+            "status": "accepted",
+        },
+    ]
+
+    for ev in events:
+        fb_resp = client.post("/api/v1/reviews/feedback", json=ev)
+        assert fb_resp.status_code == 200
+        assert fb_resp.json()["status"] == "recorded"
+
+    metrics_resp = client.get("/api/v1/reviews/metrics")
+    assert metrics_resp.status_code == 200
+    m = metrics_resp.json()
+
+    assert m["total_feedback"] == 5
+    assert m["dismissed_count"] == 2
+    assert m["overall_dismissal_rate"] == 0.4
+    assert m["medium_low_total"] == 4
+    assert m["medium_low_dismissed"] == 2
+    assert m["medium_low_dismissal_rate"] == 0.5
+    assert m["by_severity"]["critical"]["dismissal_rate"] == 0.0
+
+    top_cluster = m["clustered_rules"][0]
+    assert top_cluster["rule_id"] == "performance.blocking_sync_http_call"
+    assert top_cluster["dismissed"] == 2
+    assert top_cluster["dismissal_rate"] == 1.0
+    assert top_cluster["needs_context_flag"] is True
+    assert top_cluster["top_reasons"] == {"needs_context": 2}

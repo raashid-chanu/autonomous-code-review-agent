@@ -8,6 +8,10 @@ class CodeFinding(BaseModel):
         default=None,
         description="1-based line number in the new file where the issue occurs, if identifiable from the diff.",
     )
+    rule_id: str | None = Field(
+        default=None,
+        description="Short canonical rule slug (e.g., security.sql_injection).",
+    )
     severity: Literal["critical", "high", "medium", "low"] = Field(
         description="Severity level of the finding."
     )

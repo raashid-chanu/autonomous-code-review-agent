@@ -14,6 +14,7 @@ An event-driven, production-grade AI Pull Request review service specialized for
    - `POST /api/v1/webhooks/github` verifies GitHub `X-Hub-Signature-256` HMAC-SHA256 signatures in constant time, deduplicates retried deliveries via `X-GitHub-Delivery`, validates payloads, and queues reviews asynchronously via FastAPI `BackgroundTasks`.
    - `POST /api/v1/reviews/analyze` provides an on-demand REST endpoint with sliding-window IP rate limiting (`429` + `Retry-After`) returning validated findings, diff stats, and execution latency.
    - `GET /api/v1/reviews/history` returns recent PR review runs (in-memory by default, with optional Upstash Redis REST persistence).
+   - `POST /api/v1/reviews/feedback` and `GET /api/v1/reviews/metrics` track finding Accept/Dismiss decisions to publish per-severity dismissal rates (including `medium`/`low` calibration) and rule-clustered dismissal flags (`needs_context_flag`) so noisy rules get richer context instead of lower severity.
 2. **GitHub MCP Tool Server (app/mcp_server/github_mcp.py):**
    - Built using the official MCP v2 SDK (`MCPServer`), decoupling GitHub API integration (`get_pr_diff`, `get_file_content`, `post_pr_comment`, `post_pr_review`) from the reasoning agent.
 3. **Async State-Machine Workflow (app/agent/):**

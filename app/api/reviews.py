@@ -2,10 +2,20 @@
 from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from app.agent.diff_utils import compute_pipeline_action, prepare_diff_for_review
+from app.agent.diff_utils import (
+    compute_pipeline_action,
+    derive_rule_id,
+    prepare_diff_for_review,
+)
 from app.agent.graph import review_graph
 from app.agent.schemas import CodeReviewReport
-from app.api.store import check_rate_limit, get_review_history, record_review_history
+from app.api.store import (
+    check_rate_limit,
+    get_calibration_metrics,
+    get_review_history,
+    record_finding_feedback,
+    record_review_history,
+)
 
 router = APIRouter(prefix="/api/v1/reviews", tags=["Reviews"])
 
@@ -35,6 +45,18 @@ class ReviewResponse(BaseModel):
     diff_stats: DiffStats | None = None
 
 
+class FindingFeedbackRequest(BaseModel):
+    owner: str = Field(..., min_length=1)
+    repo: str = Field(..., min_length=1)
+    pr_number: int = Field(..., ge=1)
+    severity: Literal["critical", "high", "medium", "low"]
+    category: Literal["bug", "security", "ml_data_leakage", "performance", "style"]
+    title: str = Field(..., min_length=1)
+    rule_id: str | None = None
+    status: Literal["accepted", "dismissed"]
+    reason: Literal["needs_context", "false_positive", "intentional", "other"] | None = None
+
+
 def _extract_client_ip(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
@@ -49,6 +71,20 @@ async def list_review_history(limit: int = Query(default=10, ge=1, le=25)) -> di
     """Return recent PR code review summaries."""
     items = await get_review_history(limit=limit)
     return {"items": items}
+
+
+@router.get("/metrics")
+async def get_review_metrics() -> dict:
+    """Return calibration and dismissal telemetry by severity and clustered by rule."""
+    return await get_calibration_metrics()
+
+
+@router.post("/feedback")
+async def submit_finding_feedback(payload: FindingFeedbackRequest) -> dict:
+    """Record whether a finding was accepted or dismissed for threshold calibration."""
+    record = await record_finding_feedback(payload.model_dump())
+    metrics = await get_calibration_metrics()
+    return {"status": "recorded", "feedback": record, "metrics": metrics}
 
 
 @router.post("/analyze", response_model=ReviewResponse)
@@ -83,6 +119,8 @@ async def analyze_pull_request(payload: ReviewRequest, request: Request) -> Revi
         )
 
     report: CodeReviewReport = result["review_report"]
+    for finding in report.findings:
+        finding.rule_id = derive_rule_id(finding.category, finding.title, finding.rule_id)
     pipeline_action = compute_pipeline_action(report)
     _, parsed_diff = prepare_diff_for_review(result.get("raw_diff", ""))
     diff_stats = DiffStats(
